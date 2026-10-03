@@ -65,6 +65,7 @@
     "vue-json-pretty": "^2.6.0",
     "vue-router": "^5.5.1",
     "vue3-select-component": "^1.0.1",
+    "webdggrid": "^1.9.2",
     "zarrita": "^0.7.6"
   },
   "devDependencies": {
