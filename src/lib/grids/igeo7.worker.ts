@@ -22,7 +22,6 @@ import type {
 
 import { GridGeometryWorkerMessageType } from "@/lib/grids/gridGeometryWorkerProtocol.ts";
 import {
-  postGridGeometryBatch,
   postGridGeometryHoverIndex,
   postGridGeometryResponse,
 } from "@/lib/grids/gridGeometryWorkerUtils.ts";
@@ -45,6 +44,21 @@ function postResponse(
   transfer: Transferable[] = []
 ) {
   postGridGeometryResponse(workerScope, response, transfer);
+}
+
+function postBatch(
+  requestId: number,
+  batch: ReturnType<typeof buildIgeo7Batch>
+) {
+  postResponse(
+    { requestId, type: GridGeometryWorkerMessageType.BATCH, batch },
+    [
+      batch.positionValues.buffer,
+      batch.dataValues.buffer,
+      batch.latLonValues.buffer,
+      batch.indices.buffer,
+    ]
+  );
 }
 
 const EXTENT_SAMPLE_COUNT = 256;
@@ -112,16 +126,13 @@ async function buildGrid(request: TIgeo7WorkerRequest) {
     const centres = buildIgeo7Centroids(engine, batchIds, level);
     latitudes.set(centres.latitudes, start);
     longitudes.set(centres.longitudes, start);
-    postGridGeometryBatch(
-      workerScope,
-      request.requestId,
-      buildIgeo7Batch(
-        buildIgeo7CellRings(engine, batchIds, level),
-        data.subarray(start, start + request.batchSize),
-        batchIndex,
-        projection
-      )
+    const batch = buildIgeo7Batch(
+      buildIgeo7CellRings(engine, batchIds, level),
+      data.subarray(start, start + request.batchSize),
+      batchIndex,
+      projection
     );
+    postBatch(request.requestId, batch);
   }
   postGridGeometryHoverIndex(
     workerScope,

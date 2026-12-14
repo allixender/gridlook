@@ -70,7 +70,6 @@ const {
   fitCameraToDataset,
   getDataVar,
   fetchDimensionDetails,
-  updateLandSeaMask,
   updateColormap,
   projectionHelper,
   isSceneInMotion,
@@ -120,7 +119,6 @@ const { datasourceUpdate } = useGridDataLoader({
   fetchAndRenderData,
   scalarCache,
   clearHoverLookup,
-  updateLandSeaMask,
   updateColormap: () => updateColormap(meshes),
 });
 
