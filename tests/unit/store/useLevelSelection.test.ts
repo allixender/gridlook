@@ -11,7 +11,8 @@ const { EARTH_RADIUS_METERS, CAMERA_VERTICAL_FOV_DEGREES } =
 const { DEFAULT_PIXELS_PER_CELL } = await import("@/lib/data/levels.ts");
 const { PROJECTION_TYPES } =
   await import("@/lib/projection/projectionUtils.ts");
-const { ZARR_FORMAT } = await import("@/lib/types/GlobeTypes.ts");
+const { LevelSelectionRule, ZARR_FORMAT } =
+  await import("@/lib/types/GlobeTypes.ts");
 const { useUrlParameterStore } = await import("@/store/paramStore.ts");
 const { useGlobeControlStore } = await import("@/store/store.ts");
 const { LEVEL_PICK_INTERVAL_MS, useLevelSelection } =
@@ -80,6 +81,40 @@ it("picks the level from the rendered ground scale", async () => {
     await nextPick();
     expect(store.selectedLevel).toBe(2);
   } finally {
+    scope.stop();
+  }
+});
+
+/** An IGEO7 pyramid of levels 11, 10 and 9, √7 finer per level. */
+function igeo7Pyramid() {
+  const sources = pyramid([11, 10, 9]);
+  for (const [index, level] of [11, 10, 9].entries()) {
+    sources.value.levels[index].resolution =
+      EARTH_RADIUS_METERS * Math.sqrt((4 * Math.PI) / (10 * 7 ** level + 2));
+    sources.value.levels[index].cellCount = 1000;
+    sources.value.levels[index].selectionRule = LevelSelectionRule.FINEST;
+  }
+  return sources;
+}
+
+it("picks IGEO7 levels by a minimum cell size in device pixels", async () => {
+  const store = useGlobeControlStore();
+  const scope = effectScope();
+  const sources = igeo7Pyramid();
+  const level9 = sources.value.levels[2].resolution!;
+  scope.run(() => useLevelSelection(sources, () => VIEWPORT));
+  try {
+    // level 10 cells 4.5 CSS px: below the minimum of 6 on a 1x screen
+    store.metersPerPixel = level9 / 12;
+    await nextPick();
+    expect(store.selectedLevel).toBe(2);
+    // the same view on a 2x screen: 9 device px, level 10 fits
+    vi.stubGlobal("devicePixelRatio", 2);
+    store.metersPerPixel = level9 / 12.01;
+    await nextPick();
+    expect(store.selectedLevel).toBe(1);
+  } finally {
+    vi.stubGlobal("devicePixelRatio", 1);
     scope.stop();
   }
 });

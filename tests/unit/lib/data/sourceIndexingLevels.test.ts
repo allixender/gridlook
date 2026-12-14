@@ -279,6 +279,10 @@ describe("indexing an IGEO7 pyramid with a zarr-conventions layout", () => {
     ]);
     const ratio = index.levels[1].resolution! / index.levels[0].resolution!;
     expect(ratio).toBeCloseTo(Math.sqrt(7), 4);
+    expect(index.levels.map(({ selectionRule }) => selectionRule)).toEqual([
+      "finest",
+      "finest",
+    ]);
     const sources = index.levels[0].datasources;
     expect(sources["res11/cell_id_ranges"].hidden).toBe(true);
     expect(sources["res11/cell_chunk_manifest"].hidden).toBe(true);

@@ -70,6 +70,17 @@ than the target. A flat projection also stretches the map unevenly from place
 to place, so away from the point below the camera the cells can be larger or
 smaller on screen than the target.
 
+IGEO7 levels are picked differently. One IGEO7 level is √7 times finer than
+the next, not twice, so the nearest-size rule would keep cells up to about 30
+pixels across before switching. Instead Gridlook picks the **finest** level
+whose cells are at least **6 device pixels** across (CSS pixels times the
+screen's `devicePixelRatio`, so two per CSS pixel on a high-density screen).
+The cells shown then measure 6 to about 16 device pixels. The active level is
+kept until its cells fall more than a quarter of a step below 6 pixels, or
+the next finer level's cells rise more than a quarter of a step above it.
+This rule applies when every level that holds the variable is an IGEO7 level
+(`dggs.name: igeo7` with a `refinement_level`).
+
 A level switch keeps the view: the level on screen stays until the next one
 has loaded and then replaces it in one frame. Triangular grids rebuild their
 mesh first and are blank while the next level loads.

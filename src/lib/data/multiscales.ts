@@ -5,7 +5,11 @@ import {
 } from "./coordinateVariables.ts";
 
 import { EARTH_RADIUS_METERS } from "@/lib/camera/cameraSettings.ts";
-import type { TDataSource } from "@/lib/types/GlobeTypes.ts";
+import {
+  LevelSelectionRule,
+  type TDataSource,
+  type TLevelSelectionRule,
+} from "@/lib/types/GlobeTypes.ts";
 
 /**
  * One level of a `multiscales` pyramid: the child group holding it and, when
@@ -19,6 +23,7 @@ export type TMultiscaleEntry = {
 export type TLevelGeometry = {
   resolution?: number;
   cellCount?: number;
+  selectionRule?: TLevelSelectionRule;
 };
 
 const WEB_MERCATOR_QUAD = "WebMercatorQuad";
@@ -402,7 +407,7 @@ function findAxis(
  * dimensions (see `spatialCellCount`). The size comes from the HEALPix nside
  * (the CRS variable, the level group's DGGS `refinement_level`, or a
  * `12 nside²` cell dimension), the IGEO7 `refinement_level` (the square root
- * of the mean cell area), or the spacing of a
+ * of the mean cell area; IGEO7 levels are picked by the FINEST rule), or the spacing of a
  * one-dimensional longitude coordinate on a regular grid, else of a
  * projected `x` coordinate in a length unit; `readAxis` fetches
  * the first values of a coordinate variable of the level, and without it only
@@ -421,6 +426,8 @@ export async function levelGeometryFromGrid(
   return {
     resolution: igeo7Resolution(igeo7),
     ...(cellCount === undefined ? {} : { cellCount }),
+    // a level is √7 times finer than the next: pick by a minimum cell size
+    selectionRule: LevelSelectionRule.FINEST,
   };
 }
 

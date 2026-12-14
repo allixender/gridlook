@@ -94,6 +94,19 @@ export type TModelInfo = {
   levels?: TSourceLevel[];
 };
 
+/**
+ * How automatic selection picks among a dataset's levels: the level whose
+ * cells come nearest a target size on screen, or the finest level whose
+ * cells are still at least a minimum size (see `selectFinestLevel`), for
+ * grids whose levels step by more than a factor two (IGEO7: √7).
+ */
+export const LevelSelectionRule = {
+  NEAREST: "nearest",
+  FINEST: "finest",
+} as const;
+export type TLevelSelectionRule =
+  (typeof LevelSelectionRule)[keyof typeof LevelSelectionRule];
+
 export type TSourceLevel = {
   name?: string;
   // the level's group relative to the dataset group: its variables are keyed
@@ -107,6 +120,8 @@ export type TSourceLevel = {
   // cells one horizontal slice of the level holds (the values one timestep
   // of a variable fetches), when known; caps automatic selection
   cellCount?: number;
+  // how automatic selection picks this level; NEAREST when unset
+  selectionRule?: TLevelSelectionRule;
 };
 
 export type TSources = {
