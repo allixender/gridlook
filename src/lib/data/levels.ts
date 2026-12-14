@@ -337,3 +337,91 @@ export function selectLevel(
   const hysteresis = options.hysteresisOrders ?? DEFAULT_HYSTERESIS_ORDERS;
   return mismatch(best) + hysteresis < mismatch(active) ? best : active;
 }
+
+/**
+ * Smallest on-screen size of a cell, in device pixels, on a level picked by
+ * `selectFinestLevel`. A cell grows by the grid's step between two levels
+ * (√7 on IGEO7), so the cells shown span this size up to that many times it.
+ */
+export const DEFAULT_MIN_DEVICE_PIXELS_PER_CELL = 6;
+
+/**
+ * Hysteresis of `selectFinestLevel` as a fraction of the step between two
+ * levels (in log2 of cell size), so it scales with the grid's aperture.
+ */
+export const DEFAULT_HYSTERESIS_STEPS = 0.25;
+
+export type TFinestLevelOptions = {
+  minPixelsPerCell?: number;
+  hysteresisSteps?: number;
+  maxCells?: number;
+};
+
+/**
+ * Whether the active level, at `position` among levels sorted fine to coarse,
+ * still fits: its cells are no more than `fraction` of a step below the
+ * minimum size, and the next finer level's cells no more than `fraction` of
+ * a step above it. `above` holds each level's size in octaves above the
+ * minimum.
+ */
+function keepsActiveLevel(
+  above: readonly number[],
+  resolutions: readonly number[],
+  position: number,
+  fraction: number
+) {
+  const step = (finer: number) =>
+    Math.log2(resolutions[finer + 1] / resolutions[finer]);
+  const last = resolutions.length - 1;
+  const coarserStep = step(position < last ? position : position - 1);
+  const finerStep = position > 0 ? step(position - 1) : coarserStep;
+  const tooFine = above[position] < -fraction * coarserStep;
+  const tooCoarse = position > 0 && above[position - 1] >= fraction * finerStep;
+  return !tooFine && !tooCoarse;
+}
+
+/**
+ * The level a camera should render on a grid whose levels step by more than a
+ * factor two (IGEO7: √7): the finest level whose cells are at least
+ * `minPixelsPerCell` device pixels across at the ground scale
+ * `metersPerDevicePixel`, else the coarsest. Levels with more cells than
+ * `maxCells` are skipped, and the active level is kept until it is clearly
+ * too fine or too coarse (see keepsActiveLevel). Returns the index into
+ * `levels`; `active` when there is nothing to choose from.
+ */
+export function selectFinestLevel(
+  metersPerDevicePixel: number,
+  levels: readonly Pick<TSourceLevel, "resolution" | "cellCount">[],
+  active: number,
+  options: TFinestLevelOptions = {}
+): number {
+  if (levels.length < 2 || !levels.every((level) => level.resolution! > 0)) {
+    return active;
+  }
+  const maxCells = options.maxCells ?? DEFAULT_MAX_LEVEL_CELLS;
+  const order = [...levels.keys()].sort(
+    (a, b) => levels[a].resolution! - levels[b].resolution!
+  );
+  const eligible = order.filter(
+    (index) => !exceedsCellCap(levels[index], maxCells)
+  );
+  if (eligible.length === 0) {
+    return order[order.length - 1];
+  }
+  const minPixels =
+    options.minPixelsPerCell ?? DEFAULT_MIN_DEVICE_PIXELS_PER_CELL;
+  const resolutions = eligible.map((index) => levels[index].resolution!);
+  const above = resolutions.map((resolution) =>
+    Math.log2(resolution / metersPerDevicePixel / minPixels)
+  );
+  const finest = above.findIndex((octaves) => octaves >= 0);
+  const best = eligible[finest === -1 ? eligible.length - 1 : finest];
+  const position = eligible.indexOf(active);
+  if (position === -1 || active === best) {
+    return best;
+  }
+  const fraction = options.hysteresisSteps ?? DEFAULT_HYSTERESIS_STEPS;
+  return keepsActiveLevel(above, resolutions, position, fraction)
+    ? active
+    : best;
+}

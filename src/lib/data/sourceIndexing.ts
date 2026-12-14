@@ -441,6 +441,7 @@ async function indexLevel(
     path: levelPath,
     resolution: entry.resolution ?? geometry.resolution,
     cellCount: geometry.cellCount,
+    selectionRule: geometry.selectionRule,
   };
 }
 

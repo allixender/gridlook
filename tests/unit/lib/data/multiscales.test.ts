@@ -369,6 +369,7 @@ describe("levelGeometryFromGrid for IGEO7", () => {
       }
     );
     expect(geometry.cellCount).toBe(1675341);
+    expect(geometry.selectionRule).toBe("finest");
     // about 161 m: the square root of the mean area of 10 · 7¹¹ + 2 cells
     expect(geometry.resolution).toBeCloseTo(
       EARTH_RADIUS_METERS * Math.sqrt((4 * Math.PI) / (10 * 7 ** 11 + 2)),

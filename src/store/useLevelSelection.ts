@@ -13,10 +13,17 @@ import {
   followVariable,
   hasLevels,
   levelHoldsVariable,
+  groundMetersPerPixel,
   levelOfVariable,
+  selectFinestLevel,
   selectLevel,
+  type TLevelSelectionCamera,
 } from "@/lib/data/levels.ts";
-import type { TSources } from "@/lib/types/GlobeTypes.ts";
+import {
+  LevelSelectionRule,
+  type TSourceLevel,
+  type TSources,
+} from "@/lib/types/GlobeTypes.ts";
 
 /**
  * Pick a level at most this often while the camera moves, so a zoom swaps
@@ -63,6 +70,28 @@ function followLevel(
 }
 
 /**
+ * Index into `candidates` of the level that fits the scale: by the FINEST
+ * rule in device pixels when every candidate asks for it (IGEO7), else the
+ * level nearest the target size in CSS pixels.
+ */
+function pickAmong(
+  candidates: TSourceLevel[],
+  scale: number | TLevelSelectionCamera,
+  active: number
+) {
+  const finest = candidates.every(
+    ({ selectionRule }) => selectionRule === LevelSelectionRule.FINEST
+  );
+  if (!finest) {
+    return selectLevel(scale, candidates, active);
+  }
+  const metersPerCssPixel =
+    typeof scale === "number" ? scale : groundMetersPerPixel(scale);
+  const pixelRatio = globalThis.devicePixelRatio || 1;
+  return selectFinestLevel(metersPerCssPixel / pixelRatio, candidates, active);
+}
+
+/**
  * The level whose cells fit the screen: from the scale the scene measured,
  * or before the first frame from the URL camera, else the globe's fitted
  * one.
@@ -79,19 +108,19 @@ function fittingLevel(
   const held = [...levels.keys()].filter((index) =>
     levelHoldsVariable(levels, store.varnameSelector, index)
   );
-  const picked = selectLevel(
-    store.metersPerPixel ?? {
-      altitudeMeters: Number.isFinite(altitude)
-        ? altitude
-        : (getGlobeFitCameraDistance(aspect) - 1) * EARTH_RADIUS_METERS,
-      viewportHeightPx: viewport.height,
-    },
+  const picked = pickAmong(
     // no level is too large where the grid loads only the view of it
     held.map((index) =>
       store.loadsLevelByView(index)
         ? { ...levels[index], cellCount: 0 }
         : levels[index]
     ),
+    store.metersPerPixel ?? {
+      altitudeMeters: Number.isFinite(altitude)
+        ? altitude
+        : (getGlobeFitCameraDistance(aspect) - 1) * EARTH_RADIUS_METERS,
+      viewportHeightPx: viewport.height,
+    },
     held.indexOf(store.selectedLevel)
   );
   return held[picked] ?? store.selectedLevel;
