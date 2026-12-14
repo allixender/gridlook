@@ -215,6 +215,78 @@ describe("indexing a HEALPix pyramid under the DGGS convention", () => {
 });
 
 /**
+ * Consolidated v2 metadata of an IGEO7 pyramid as DiscreteGlobalGrids.jl
+ * writes it: a zarr-conventions layout at the root, one level group each with
+ * its DGGS attributes, cell id ranges, a chunk manifest and a variable.
+ */
+function igeo7PyramidMetadata(levels: [string, number, number][]) {
+  const metadata: Record<string, unknown> = {
+    ".zgroup": { zarr_format: 2 },
+    ".zattrs": {
+      multiscales: {
+        layout: levels.map(([asset], index) =>
+          index === 0
+            ? { asset }
+            : {
+                asset,
+                derived_from: levels[index - 1][0],
+                transform: { scale: [Math.sqrt(7)] },
+                resampling_method: "mean",
+              }
+        ),
+      },
+    },
+  };
+  const u64 = (shape: number[]) => ({ ...zarray(shape), dtype: "<u8" });
+  for (const [path, level, cells] of levels) {
+    metadata[`${path}/.zgroup`] = { zarr_format: 2 };
+    metadata[`${path}/.zattrs`] = {
+      dggs: {
+        name: "igeo7",
+        refinement_level: level,
+        compression: "ranges",
+        coordinate: "cell_id_ranges",
+        spatial_dimension: "cell_ids",
+      },
+    };
+    metadata[`${path}/cell_id_ranges/.zarray`] = u64([15, 2]);
+    metadata[`${path}/cell_id_ranges/.zattrs`] = {
+      _ARRAY_DIMENSIONS: ["ranges", "bounds"],
+    };
+    metadata[`${path}/cell_chunk_manifest/.zarray`] = u64([2, 2]);
+    metadata[`${path}/cell_chunk_manifest/.zattrs`] = {
+      _ARRAY_DIMENSIONS: ["chunks", "bounds"],
+      dggs_chunk_manifest: { format: 1, grid: "igeo7", level },
+    };
+    metadata[`${path}/soc_mean/.zarray`] = zarray([cells]);
+    metadata[`${path}/soc_mean/.zattrs`] = { _ARRAY_DIMENSIONS: ["cell_ids"] };
+  }
+  return { zarr_consolidated_format: 1, metadata };
+}
+
+describe("indexing an IGEO7 pyramid with a zarr-conventions layout", () => {
+  it("reads each level's cell size and count, and hides the id ranges and chunk manifest", async () => {
+    serve({
+      [`${SRC}/.zmetadata`]: igeo7PyramidMetadata([
+        ["res11", 11, 1675341],
+        ["res10", 10, 239883],
+      ]),
+    });
+    const index = await indexFromZarr(SRC);
+    expect(index.levels.map(({ name }) => name)).toEqual(["res11", "res10"]);
+    expect(index.levels.map(({ cellCount }) => cellCount)).toEqual([
+      1675341, 239883,
+    ]);
+    const ratio = index.levels[1].resolution! / index.levels[0].resolution!;
+    expect(ratio).toBeCloseTo(Math.sqrt(7), 4);
+    const sources = index.levels[0].datasources;
+    expect(sources["res11/cell_id_ranges"].hidden).toBe(true);
+    expect(sources["res11/cell_chunk_manifest"].hidden).toBe(true);
+    expect(sources["res11/soc_mean"].hidden).toBeFalsy();
+  });
+});
+
+/**
  * Consolidated v2 metadata of a HEALPix pyramid whose `multiscales` layout
  * describes arrays, as healpix-convert writes it when the variables of a
  * derived level come from different native levels: "a" is converted at the

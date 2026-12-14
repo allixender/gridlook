@@ -99,7 +99,9 @@ export function hideFormulaTermVariablesWithoutStandardName(
 
 /**
  * The DGGS zarr convention names the variable holding the cell ids. It is a
- * coordinate, even when no data variable lists it in its `coordinates`.
+ * coordinate, even when no data variable lists it in its `coordinates`. The
+ * chunk index DiscreteGlobalGrids.jl stores next to it (an array with a
+ * `dggs_chunk_manifest` attribute) is not data either.
  */
 export function hideDggsCoordinateVariable(
   datasources: Record<string, TDataSource>,
@@ -109,6 +111,11 @@ export function hideDggsCoordinateVariable(
     ?.coordinate;
   if (coordinate && datasources[coordinate]) {
     datasources[coordinate].hidden = true;
+  }
+  for (const source of Object.values(datasources)) {
+    if (source.attrs?.dggs_chunk_manifest !== undefined) {
+      source.hidden = true;
+    }
   }
 }
 
@@ -418,6 +425,7 @@ async function indexLevel(
       (level) => level.attrs,
       () => ({})
     );
+  hideDggsCoordinateVariable(levelVariables, levelAttrs);
   // The grid only has to be read when the attributes give no resolution.
   const geometry = await levelGeometryFromGrid(
     levelVariables,

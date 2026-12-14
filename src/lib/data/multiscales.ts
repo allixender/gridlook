@@ -319,6 +319,23 @@ function healpixNside(
   return undefined;
 }
 
+/** The IGEO7 refinement level of a level group's `dggs` attribute, if any. */
+function igeo7Level(levelAttrs: Record<string, unknown>) {
+  const dggs = levelAttrs.dggs;
+  const level = isRecord(dggs) ? Number(dggs.refinement_level) : NaN;
+  return isRecord(dggs) &&
+    String(dggs.name).toLowerCase() === "igeo7" &&
+    Number.isInteger(level) &&
+    level >= 0
+    ? level
+    : undefined;
+}
+
+function igeo7Resolution(level: number) {
+  // IGEO7 level L tiles the sphere with 10 · 7^L + 2 cells of near-equal area.
+  return EARTH_RADIUS_METERS * Math.sqrt((4 * Math.PI) / (10 * 7 ** level + 2));
+}
+
 // Dimensions that span a level horizontally.
 const SPATIAL_DIMENSION = /^(cells?|x|y|lat|lon|latitude|longitude|rlat|rlon)$/;
 
@@ -332,15 +349,19 @@ function spatialCellCount(
   datasources: Record<string, TDataSource>,
   levelAttrs: Record<string, unknown>
 ): number | undefined {
-  // The DGGS convention names the cell coordinate, and so its dimension.
+  // The DGGS convention names the cell coordinate, and so its dimension, or
+  // (for a compressed coordinate such as IGEO7 id ranges) the dimension itself.
   const coordinate = healpixDggs(levelAttrs)?.coordinate;
   const cellDimension =
     typeof coordinate === "string"
       ? datasources[coordinate]?.attrs?.dimensionNames
       : undefined;
+  const dggs = levelAttrs.dggs;
+  const spatialDimension = isRecord(dggs) ? dggs.spatial_dimension : undefined;
   const isSpatial = (name: unknown) =>
     SPATIAL_DIMENSION.test(String(name)) ||
-    (Array.isArray(cellDimension) && name === cellDimension[0]);
+    (Array.isArray(cellDimension) && name === cellDimension[0]) ||
+    (spatialDimension !== undefined && name === spatialDimension);
   for (const source of Object.values(datasources)) {
     const dimensions = source.attrs?.dimensionNames;
     const shape = source.shape;
@@ -380,13 +401,30 @@ function findAxis(
  * read off its grid. The count is the length of the level's spatial
  * dimensions (see `spatialCellCount`). The size comes from the HEALPix nside
  * (the CRS variable, the level group's DGGS `refinement_level`, or a
- * `12 nside²` cell dimension) or the spacing of a
+ * `12 nside²` cell dimension), the IGEO7 `refinement_level` (the square root
+ * of the mean cell area), or the spacing of a
  * one-dimensional longitude coordinate on a regular grid, else of a
  * projected `x` coordinate in a length unit; `readAxis` fetches
  * the first values of a coordinate variable of the level, and without it only
  * the count is read.
  */
 export async function levelGeometryFromGrid(
+  datasources: Record<string, TDataSource>,
+  readAxis?: (name: string) => Promise<ArrayLike<number>>,
+  levelAttrs: Record<string, unknown> = {}
+): Promise<TLevelGeometry> {
+  const igeo7 = igeo7Level(levelAttrs);
+  if (igeo7 === undefined) {
+    return gridGeometry(datasources, readAxis, levelAttrs);
+  }
+  const cellCount = spatialCellCount(datasources, levelAttrs);
+  return {
+    resolution: igeo7Resolution(igeo7),
+    ...(cellCount === undefined ? {} : { cellCount }),
+  };
+}
+
+async function gridGeometry(
   datasources: Record<string, TDataSource>,
   readAxis?: (name: string) => Promise<ArrayLike<number>>,
   levelAttrs: Record<string, unknown> = {}
