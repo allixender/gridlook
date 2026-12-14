@@ -343,6 +343,42 @@ describe("levelGeometryFromGrid for the DGGS convention", () => {
   });
 });
 
+describe("levelGeometryFromGrid for IGEO7", () => {
+  it("takes the cell size from the refinement level and counts the cells of the spatial dimension", async () => {
+    const geometry = await levelGeometryFromGrid(
+      {
+        cell_id_ranges: source({
+          shape: [15, 2],
+          hidden: true,
+          attrs: { dimensionNames: ["ranges", "bounds"] },
+        }),
+        soc: source({
+          shape: [1675341],
+          attrs: { dimensionNames: ["cell_ids"] },
+        }),
+      },
+      undefined,
+      {
+        dggs: {
+          name: "igeo7",
+          refinement_level: 11,
+          compression: "ranges",
+          coordinate: "cell_id_ranges",
+          spatial_dimension: "cell_ids",
+        },
+      }
+    );
+    expect(geometry.cellCount).toBe(1675341);
+    // about 161 m: the square root of the mean area of 10 · 7¹¹ + 2 cells
+    expect(geometry.resolution).toBeCloseTo(
+      EARTH_RADIUS_METERS * Math.sqrt((4 * Math.PI) / (10 * 7 ** 11 + 2)),
+      6
+    );
+    expect(geometry.resolution).toBeGreaterThan(160);
+    expect(geometry.resolution).toBeLessThan(162);
+  });
+});
+
 describe("levelGeometryFromGrid on regular grids", () => {
   const readAxis = vi.fn(async () => [0, 0.25]);
 
