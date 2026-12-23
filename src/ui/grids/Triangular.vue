@@ -12,7 +12,12 @@ import { useSharedGridLogic } from "./composables/useSharedGridLogic.ts";
 
 import { buildDimensionRangesAndIndices } from "@/lib/data/dimensionHandling.ts";
 import { DGGS_NAMES } from "@/lib/data/gridTypeDetector.ts";
-import { currentLevel } from "@/lib/data/levels.ts";
+import {
+  coarsestLevel,
+  coarsestLevelOf,
+  currentLevel,
+  DEFAULT_MAX_VIEW_CELLS,
+} from "@/lib/data/levels.ts";
 import {
   getTriangularMesh,
   loadTriangularMesh,
@@ -23,6 +28,7 @@ import {
   decodeVariableDataAndGetBounds,
 } from "@/lib/data/variableDecoding.ts";
 import type { TVectorMagnitudeData } from "@/lib/data/vectorMagnitude.ts";
+import type { TAxisRange } from "@/lib/data/viewWindow.ts";
 import { ZarrDataManager } from "@/lib/data/ZarrDataManager.ts";
 import {
   getGridVariableData,
@@ -36,6 +42,15 @@ import {
   assertSupportedIgeo7,
   type TIgeo7CellIds,
 } from "@/lib/grids/igeo7Calculations.ts";
+import {
+  igeo7BlockLevel,
+  igeo7NeededBlocks,
+  igeo7RangeTable,
+  igeo7ViewBlocks,
+  igeo7WindowRanges,
+  loadIgeo7Dggrs,
+  type TIgeo7RangeTable,
+} from "@/lib/grids/igeo7Window.ts";
 import { createSerializedGeoSampleIndex } from "@/lib/grids/serializedGeoSampleIndex.ts";
 import {
   buildIgeo7Geometry,
@@ -49,10 +64,11 @@ import {
   updateProjectionMeshes,
 } from "@/lib/projection/projectionEdgeQuality.ts";
 import { makeInvertableGpuMeshMaterial } from "@/lib/shaders/gridShaders.ts";
-import type {
-  TDimensionRange,
-  TSources,
-  TZarrDggsMetadata,
+import {
+  DggsCompression,
+  type TDimensionRange,
+  type TSources,
+  type TZarrDggsMetadata,
 } from "@/lib/types/GlobeTypes.ts";
 import { useUrlParameterStore } from "@/store/paramStore.ts";
 import { useGlobeControlStore } from "@/store/store.ts";
@@ -72,7 +88,25 @@ const { paramDimIndices, paramDimMinBounds, paramDimMaxBounds } =
 
 const BATCH_SIZE = 3000000;
 let meshes: THREE.Mesh[] = [];
+// On screen until the meshes replacing them have their data.
+let staleMeshes: THREE.Mesh[] = [];
 let triangularMesh: TTriangularMesh | null = null;
+
+// Grow the view window by this fraction of the view on every side.
+const VIEW_WINDOW_MARGIN = 0.5;
+// The selected IGEO7 level's cell ids and, in a pyramid, its stored runs.
+let igeo7Level:
+  | {
+      key: string;
+      cellIds: TIgeo7CellIds;
+      table: TIgeo7RangeTable | undefined;
+    }
+  | undefined;
+let igeo7Dggrs: Awaited<ReturnType<typeof loadIgeo7Dggrs>> | undefined;
+// The blocks of the IGEO7 level loaded by view and the indices along the
+// cell dimension they read; undefined where the level is loaded whole.
+let loadedBlocks: number[] | undefined;
+let loadedValueRanges: TAxisRange[] | undefined;
 
 const {
   getScene,
@@ -138,6 +172,7 @@ async function showMagnitude(scalar: TVectorMagnitudeData) {
     );
     const hoverIndex = createSerializedGeoSampleIndex(result.hoverIndexData);
     return () => {
+      showMeshes();
       batches.forEach(updateDataBatch);
       setHoverLookupFromIndex(hoverIndex, NaN, NaN);
     };
@@ -145,7 +180,7 @@ async function showMagnitude(scalar: TVectorMagnitudeData) {
 }
 
 function updateMeshProjectionUniforms() {
-  updateProjectionMeshes(meshes, {
+  updateProjectionMeshes([...staleMeshes, ...meshes], {
     redraw,
     projectionHelper: projectionHelper.value,
     isSceneInMotion: isSceneInMotion.value,
@@ -172,20 +207,44 @@ const { datasourceUpdate } = useGridDataLoader({
   scalarCache,
   clearHoverLookup,
   prepareDatasource: fetchGrid,
+  canLoadByView: () => igeo7Level?.table !== undefined,
+  viewWindowStale,
   updateColormap: () => updateColormap(meshes),
   refreshStreamlines: streamlines.refresh,
   suspendStreamlines: streamlines.suspend,
 });
 
-function cleanupMeshes() {
-  for (const mesh of meshes) {
+function cleanupMeshes(list = meshes) {
+  for (const mesh of list) {
     getScene()?.remove(mesh);
     mesh.geometry.dispose();
     if (mesh.material instanceof THREE.Material) {
       mesh.material.dispose();
     }
   }
-  meshes.length = 0;
+  list.length = 0;
+}
+
+/** Keep the meshes on screen while their replacement is built. */
+function retireMeshes() {
+  if (staleMeshes.length > 0) {
+    // the meshes built last were never shown
+    cleanupMeshes();
+  } else {
+    staleMeshes = meshes;
+  }
+  meshes = [];
+}
+
+/** Show the meshes that replace the retired ones. */
+function showMeshes() {
+  if (staleMeshes.length === 0) {
+    return;
+  }
+  cleanupMeshes(staleMeshes);
+  for (const mesh of meshes) {
+    getScene()?.add(mesh);
+  }
 }
 
 function updateGeometryBatch(batch: TGridPositionBatch) {
@@ -206,7 +265,9 @@ function updateGeometryBatch(batch: TGridPositionBatch) {
   );
   mesh.frustumCulled = false;
   meshes[batch.batchIndex] = mesh;
-  getScene()?.add(mesh);
+  if (staleMeshes.length === 0) {
+    getScene()?.add(mesh);
+  }
 }
 
 function updateDataBatch(batch: TGridDataValueBatch) {
@@ -266,15 +327,106 @@ async function fetchGridGeometry() {
   };
 }
 
+/**
+ * Whether the selected IGEO7 level is loaded by view: as for HEALPix, a large
+ * level of a pyramid other than the coarsest, unless streamlines, volumes or
+ * "Load whole level" read it whole.
+ */
+// ponytail: unlike HEALPix, no coarsest level is drawn beneath the window, so
+// the globe beyond it stays empty until the window follows the view. Draw the
+// coarsest level as a backdrop if that gap shows.
+function loadsByView() {
+  const sources = props.datasources!;
+  const table = igeo7Level?.table;
+  return (
+    table !== undefined &&
+    (sources.selectedLevel ?? 0) !== coarsestLevel(sources.levels) &&
+    table.count > DEFAULT_MAX_VIEW_CELLS &&
+    !store.levelWhole &&
+    !store.isStreamlineLayerEnabled() &&
+    !store.isVolumeLayerEnabled()
+  );
+}
+
+/** Blocks the view window of an IGEO7 level may hold. */
+function blockBudget(level: number) {
+  return Math.floor(
+    DEFAULT_MAX_VIEW_CELLS / 7 ** (level - igeo7BlockLevel(level))
+  );
+}
+
+function viewWindowStale() {
+  if (!loadsByView()) {
+    return loadedBlocks !== undefined;
+  }
+  if (loadedBlocks === undefined) {
+    return true;
+  }
+  if (!store.viewFootprint) {
+    return false;
+  }
+  const { level } = igeo7Level!.table!;
+  const loaded = new Set(loadedBlocks);
+  return igeo7NeededBlocks(
+    igeo7Dggrs!,
+    level,
+    store.viewFootprint,
+    blockBudget(level)
+  ).some((block) => !loaded.has(block));
+}
+
+/**
+ * The cells of the selected IGEO7 level to draw: all of them, or those of
+ * the blocks in view where the level is loaded by view.
+ */
 async function fetchIgeo7Cells(metadata: TZarrDggsMetadata) {
   assertSupportedIgeo7(metadata);
   if (!metadata.coordinate) {
     throw new Error("The IGEO7 grid has no cell id coordinate.");
   }
+  const sources = props.datasources!;
+  const { refinement_level: level, compression } = metadata;
+  const key = `${sources.selectedLevel ?? 0}:${metadata.coordinate}`;
+  let selected = igeo7Level?.key === key ? igeo7Level : undefined;
+  if (!selected) {
+    const cellIds = (await fetchGridArray(
+      metadata.coordinate
+    )) as TIgeo7CellIds;
+    const inPyramid =
+      coarsestLevelOf(sources.levels, varnameSelector.value) !== undefined;
+    const table = inPyramid
+      ? igeo7RangeTable(cellIds, level, compression)
+      : undefined;
+    if (table) {
+      igeo7Dggrs ??= await loadIgeo7Dggrs();
+    }
+    selected = { key, cellIds, table };
+  }
+  // Nothing below waits: a view change in between never sees half of two
+  // levels.
+  igeo7Level = selected;
+  // Before the first frame there is no footprint: load nothing until there is.
+  loadedBlocks = !loadsByView()
+    ? undefined
+    : store.viewFootprint
+      ? igeo7ViewBlocks(
+          igeo7Dggrs!,
+          level,
+          store.viewFootprint,
+          VIEW_WINDOW_MARGIN,
+          blockBudget(level)
+        )
+      : [];
+  if (!loadedBlocks) {
+    loadedValueRanges = undefined;
+    return { cellIds: selected.cellIds, level, compression };
+  }
+  const window = igeo7WindowRanges(selected.table!, loadedBlocks);
+  loadedValueRanges = window.valueRanges;
   return {
-    cellIds: (await fetchGridArray(metadata.coordinate)) as TIgeo7CellIds,
-    level: metadata.refinement_level,
-    compression: metadata.compression,
+    cellIds: window.cellIds,
+    level,
+    compression: DggsCompression.RANGES,
   };
 }
 
@@ -288,7 +440,7 @@ async function fetchGrid() {
       dggs?.name === DGGS_NAMES.IGEO7
         ? await fetchIgeo7Cells(dggs)
         : await fetchGridGeometry();
-    cleanupMeshes();
+    retireMeshes();
     const helper = projectionHelper.value;
     const options = {
       batchSize: BATCH_SIZE,
@@ -379,6 +531,31 @@ function fetchVariableData(selection: (number | null | zarr.Slice)[]) {
   });
 }
 
+/** The values of the cells drawn: those of the view window, or all. */
+async function fetchPlotData(selection: (number | null | zarr.Slice)[]) {
+  if (!loadedValueRanges) {
+    return castDataVarToFloat32(await fetchVariableData(selection));
+  }
+  const parts = await Promise.all(
+    loadedValueRanges.map(async ({ start, end }) => {
+      const part = selection.slice();
+      part[part.length - 1] = zarr.slice(start, end);
+      return castDataVarToFloat32(await fetchVariableData(part));
+    })
+  );
+  let length = 0;
+  for (const part of parts) {
+    length += part.length;
+  }
+  const data = new Float32Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    data.set(part, offset);
+    offset += part.length;
+  }
+  return data;
+}
+
 // eslint-disable-next-line max-lines-per-function
 async function fetchAndRenderData(
   datavar: zarr.Array<zarr.DataType, zarr.AsyncReadable>,
@@ -389,9 +566,10 @@ async function fetchAndRenderData(
   const { dimensionRanges, indices, dimensionNames } =
     await buildDimensionConfig(datavar);
   store.requestedDimRanges = dimensionRanges;
-  store.requestedSpatialRanges = null;
-  const variableData = await fetchVariableData(indices);
-  const plotData = castDataVarToFloat32(variableData);
+  store.requestedSpatialRanges = loadedValueRanges
+    ? [...dimensionRanges.slice(1).map(() => null), loadedValueRanges]
+    : null;
+  const plotData = await fetchPlotData(indices);
   if (!isCurrent()) {
     return;
   }
@@ -427,6 +605,7 @@ async function fetchAndRenderData(
     dimRanges: dimensionRanges,
   };
   const renderScalar = () => {
+    showMeshes();
     batches.forEach(updateDataBatch);
     setHoverLookupFromIndex(hoverIndex, fillValue, missingValue);
   };

@@ -59,7 +59,7 @@ export function assertSupportedIgeo7(metadata: TZarrDggsMetadata) {
 }
 
 /** Position of a packed Z7 id among the `12 * 7^level` possible ids. */
-function idToSlot(packedId: bigint, level: number) {
+export function idToSlot(packedId: bigint, level: number) {
   const id = BigInt.asUintN(64, packedId);
   const digits = BigInt.asUintN(Number(ID_DIGIT_BITS), id)
     .toString(8)

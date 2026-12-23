@@ -83,15 +83,15 @@ This rule applies when every level that holds the variable is an IGEO7 level
 (`dggs.name: igeo7` with a `refinement_level`).
 
 A level switch keeps the view: the level on screen stays until the next one
-has loaded and then replaces it in one frame. Triangular grids rebuild their
-mesh first and are blank while the next level loads.
+has loaded and then replaces it in one frame. Triangular and IGEO7 grids
+build the next level's mesh off screen and swap it in once it has its data.
 
 ## Loading only what is in view
 
 Regular lat/lon grids (one-dimensional `lat` and `lon` axes, not rotated or
 projected), projected grids (one-dimensional `x` and `y` axes in a CRS, such
-as polar stereographic) and nested HEALPix grids do not fetch a large level
-whole. A level with more than **12 · 4^8 ≈ 786 000 cells** is loaded as the
+as polar stereographic), nested HEALPix grids and IGEO7 grids do not fetch a
+large level whole. A level with more than **12 · 4^8 ≈ 786 000 cells** is loaded as the
 part the camera sees plus a margin of half the view on every side:
 
 - **Regular lat/lon:** an index window on both axes, requested as a slice.
@@ -115,6 +115,15 @@ part the camera sees plus a margin of half the view on every side:
   nested order; the coordinate is then searched chunk by chunk and never read
   whole. Every chunk is checked as it is read, and a coordinate found out of
   order makes the level load whole.
+- **IGEO7:** blocks of 7^4 = 2401 cells, the cells whose Z7 ids start with
+  the id of one cell four levels up, which are contiguous in Z7 order. DGGAL
+  lists the blocks in the view's box, grown by one block width because the
+  cells of a block reach up to 0.72 block widths from its centre. The block
+  ranges are cut from the level's ascending `ranges` (or one-id-per-cell)
+  coordinate, which is read whole, and the values are read as slices. A level
+  whose ids are not ascending loads whole. The coarsest level is not drawn
+  beneath an IGEO7 window yet: outside it the globe stays empty until the
+  window follows the view.
 
 The window is reloaded in place once the view leaves it; moving inside it
 fetches nothing. While the camera keeps moving, a window that is already
